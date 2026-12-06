@@ -1,0 +1,20 @@
+{
+  "name": "cointrackr-connectors",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The code of cointrackr.com that handles Binance API keys and MetaMask wallet addresses, published byte for byte.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "test": "node --import ./test/register-alias.mjs --test test/connectors.test.js",
+    "verify:files": "sha256sum -c SHA256SUMS && sha256sum -c SHA256SUMS.version-endpoint",
+    "verify:live": "node scripts/verify-live.mjs"
+  },
+  "devDependencies": {
+    "crypto-js": "^4.2.0",
+    "ethers": "^6.16.0"
+  }
+}
