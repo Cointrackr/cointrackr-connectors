@@ -1,6 +1,6 @@
 site:    https://cointrackr.com
-commit:  f266019ec81b
-built:   2026-12-08T15:15:43.248Z
+commit:  d3564c55d3c8
+built:   2026-12-08T20:12:45.968Z
 OK       src/app/api/binance-connect/route.js
 OK       src/app/api/binance-disconnect/route.js
 OK       src/lib/binanceVault.js
