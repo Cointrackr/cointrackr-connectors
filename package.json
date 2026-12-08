@@ -9,7 +9,7 @@
     "node": ">=20.6"
   },
   "scripts": {
-    "test": "node --import ./test/register-alias.mjs --test test/connectors.test.js",
+    "test": "node --import ./test/register-alias.mjs --test test/connectors.test.js test/verify-live.test.mjs",
     "verify:files": "sha256sum -c SHA256SUMS && sha256sum -c SHA256SUMS.version-endpoint",
     "verify:live": "node scripts/verify-live.mjs"
   },

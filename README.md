@@ -2,6 +2,8 @@
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Cointrackr/cointrackr-connectors/badge)](https://scorecard.dev/viewer/?uri=github.com/Cointrackr/cointrackr-connectors)
 [![CI](https://github.com/Cointrackr/cointrackr-connectors/actions/workflows/ci.yml/badge.svg)](https://github.com/Cointrackr/cointrackr-connectors/actions/workflows/ci.yml)
+[![Daily check](https://github.com/Cointrackr/cointrackr-connectors/actions/workflows/daily-check.yml/badge.svg)](https://github.com/Cointrackr/cointrackr-connectors/actions/workflows/daily-check.yml)
+[![Last check](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FCointrackr%2Fcointrackr-connectors%2Fstatus%2Flast-check.json)](https://github.com/Cointrackr/cointrackr-connectors/actions/workflows/daily-check.yml)
 
 This repository contains **all the code of [cointrackr.com](https://cointrackr.com) that touches your Binance API keys and your wallet addresses**, published byte for byte as it runs on our server.
 
@@ -75,13 +77,30 @@ Chaque version publiée est ensuite protégée par trois preuves :
 
 **Ce que cette vérification prouve, et ce qu'elle ne prouve pas.** Elle prouve que les fichiers sources de ces 18 fichiers, sur le serveur, sont ceux publiés ici. Mais `/api/version` est servi par le site lui-même : c'est une déclaration vérifiable, pas une preuve venant d'un tiers. Le serveur exécute une version *compilée* de ces fichiers, et la compilation n'est pas reproductible par le public (le reste du site est privé). Les bibliothèques utilisées (Next.js, Prisma…) ne sont pas couvertes. Ce dépôt réduit donc la confiance à accorder, il ne la supprime pas.
 
+### Contrôle automatique quotidien
+
+Connecteurs open source et vérifiés automatiquement : chaque jour vers 06h17 UTC, un [workflow GitHub](.github/workflows/daily-check.yml) lance `scripts/verify-live.mjs` et compare ce que `https://cointrackr.com/api/version` déclare avec `SHA256SUMS`. Le badge « Last check » ci-dessus affiche la date du dernier contrôle ; l'historique est dans l'[onglet Actions](https://github.com/Cointrackr/cointrackr-connectors/actions/workflows/daily-check.yml).
+
+- Si une empreinte diffère, si un fichier manque ou s'ajoute, ou si le site ne répond pas, le contrôle échoue : le journal affiche, fichier par fichier, l'empreinte attendue (publiée ici) et l'empreinte réelle (déclarée par le site), GitHub envoie un e-mail d'échec et un ticket est ouvert automatiquement (un seul à la fois, refermé tout seul au retour du vert).
+- Une différence est normale peu de temps après une mise en ligne, tant que les fichiers publiés ici ne sont pas à jour.
+- GitHub arrête les workflows planifiés après 60 jours sans activité sur le dépôt. Chaque contrôle écrit donc un petit commit sur la branche `status` et réactive son propre workflow par l'API : le contrôle continue sans intervention.
+
+**Ce que le contrôle quotidien prouve, et ce qu'il ne prouve pas.**
+
+- Il vérifie : les 18 fichiers de `SHA256SUMS`, c'est-à-dire que les empreintes que le site déclare pour ses fichiers sources sont exactement celles publiées ici.
+- Il ne vérifie pas le code compilé : le serveur exécute une version compilée, et le navigateur reçoit du JavaScript minifié. Personne, à l'extérieur, ne peut le comparer à ce dépôt, donc il n'est pas comparé.
+- Les empreintes viennent du site lui-même : un serveur compromis pourrait mentir. Le contrôle détecte une dérive (mise en ligne oubliée, fichier modifié), pas un serveur malveillant.
+- Il ne couvre pas le reste du site (privé), les bibliothèques, les scripts tiers de la page, ni la configuration du serveur.
+- Les 2 fichiers de `SHA256SUMS.version-endpoint` (ceux qui produisent `/api/version`) ne sont pas déclarés par le site : ils sont seulement comparés dans les tests de ce dépôt.
+- Le contrôle a lieu une fois par jour : entre deux contrôles, rien n'est surveillé.
+
 ### Contenu du dépôt
 
 - `src/` : les fichiers du site, **aux mêmes chemins que dans le site**. Certains importent des modules internes du site (`@/lib/prisma`, session…) : ils sont publiés pour être lus, pas pour tourner seuls.
 - `SHA256SUMS`, `SHA256SUMS.version-endpoint` : les empreintes.
-- `scripts/verify-live.mjs` : compare un site en ligne à ces empreintes.
+- `scripts/verify-live.mjs` : compare un site en ligne à ces empreintes (lancé chaque jour par `daily-check.yml`).
 - `test/` : `npm ci && npm test` exécute les vrais fichiers (clé en lecture seule, chiffrement, limites, aucune signature ni transaction possible, hôtes Binance autorisés).
-- `.github/workflows/` : tests, publication signée avec attestation, OpenSSF Scorecard.
+- `.github/workflows/` : tests, contrôle quotidien, publication signée avec attestation, OpenSSF Scorecard.
 - Quelques commentaires du code sont en persan : ils viennent du développeur d'origine et sont sans effet.
 
 Signaler un problème : voir [SECURITY.md](SECURITY.md). Licence : [MIT](LICENSE).
@@ -150,13 +169,30 @@ Each published release is backed by three more proofs:
 
 **What this proves, and what it does not.** It proves that the source files of these 18 files, on the server, are the ones published here. But `/api/version` is served by the site itself: it is a verifiable declaration, not proof from a third party. The server runs a *compiled* version of these files, and the public cannot reproduce that build (the rest of the site is private). The libraries used (Next.js, Prisma…) are not covered. This repository reduces the trust you must give; it does not remove it.
 
+### Daily automatic check
+
+Open-source connectors, automatically verified: every day around 06:17 UTC, a [GitHub workflow](.github/workflows/daily-check.yml) runs `scripts/verify-live.mjs` and compares what `https://cointrackr.com/api/version` declares with `SHA256SUMS`. The "Last check" badge above shows the date of the last check; the history is in the [Actions tab](https://github.com/Cointrackr/cointrackr-connectors/actions/workflows/daily-check.yml).
+
+- If a hash differs, a file is missing or added, or the site cannot be read, the check fails: the log lists, file by file, the expected hash (published here) and the actual hash (declared by the site), GitHub sends a failure e-mail, and an issue is opened automatically (one at a time, closed by itself when the check is green again).
+- A difference is normal for a short time after a release, until the files published here are updated.
+- GitHub switches scheduled workflows off after 60 days without activity in the repository. Each run therefore pushes a small commit to the `status` branch and re-enables its own workflow through the API, so the check keeps running without any manual step.
+
+**What the daily check proves, and what it does not.**
+
+- It checks: the 18 files of `SHA256SUMS`, that is, that the hashes the site declares for its source files are exactly the ones published here.
+- It does not check the compiled code: the server runs a compiled version, and the browser receives minified JavaScript. Nobody outside can compare these with this repository, so they are not compared.
+- The hashes come from the site itself: a compromised server could lie. The check detects drift (a forgotten deploy, a modified file), not a malicious server.
+- It does not cover the rest of the site (private), the libraries, third-party scripts on the page, or the server configuration.
+- The 2 files of `SHA256SUMS.version-endpoint` (the ones that produce `/api/version`) are not declared by the site: they are only compared in this repository's tests.
+- The check runs once a day: nothing is watched between two checks.
+
 ### Repository layout
 
 - `src/`: the site's files, **at the same paths as in the site**. Some import internal site modules (`@/lib/prisma`, session…): they are published to be read, not to run on their own.
 - `SHA256SUMS`, `SHA256SUMS.version-endpoint`: the hashes.
-- `scripts/verify-live.mjs`: compares a live site with these hashes.
+- `scripts/verify-live.mjs`: compares a live site with these hashes (run every day by `daily-check.yml`).
 - `test/`: `npm ci && npm test` runs the real files (read-only keys, encryption, limits, no signature or transaction possible, allowed Binance hosts).
-- `.github/workflows/`: tests, signed release with attestation, OpenSSF Scorecard.
+- `.github/workflows/`: tests, daily check, signed release with attestation, OpenSSF Scorecard.
 - Some code comments are in Persian: they come from the original developer and have no effect.
 
 Report an issue: see [SECURITY.md](SECURITY.md). License: [MIT](LICENSE).

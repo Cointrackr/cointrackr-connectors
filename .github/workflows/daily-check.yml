@@ -1,0 +1,143 @@
+# Daily check: does cointrackr.com still declare, at /api/version, exactly the hashes published in SHA256SUMS?
+#
+# - Runs every day at 06:17 UTC (a minute that is not round, so it does not queue with the many jobs at :00),
+#   and on demand ("Run workflow").
+# - Fails, and so sends GitHub's "workflow failed" e-mail, if a hash differs or the site cannot be read.
+#   The log and the job summary show, file by file, the expected and the actual hash.
+# - Opens ONE issue when it fails (never a second while one is open), refreshes it while it keeps failing,
+#   and closes it by itself when the check is green again.
+# - Writes the date of the last check to the "status" branch (last-check.json), which feeds the badge in the README.
+# - Keepalive: GitHub switches scheduled workflows off after 60 days without repository activity. Each run
+#   (1) pushes a commit to the "status" branch and (2) calls the "enable workflow" API on this very workflow,
+#   which is the documented way to keep it scheduled. The cron therefore keeps running without any manual commit.
+# No secret is used: only the automatic GITHUB_TOKEN, with the few permissions listed on the job.
+name: daily-check
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-check
+  cancel-in-progress: false
+
+jobs:
+  verify-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # the "status" branch (date of the last check)
+      issues: write     # open / refresh / close the failure issue
+      actions: write    # keepalive: enable-workflow API
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Compare cointrackr.com with SHA256SUMS
+        id: verify
+        run: |
+          set +e
+          node scripts/verify-live.mjs https://cointrackr.com 2>&1 | tee report.txt
+          code=${PIPESTATUS[0]}
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Daily check of cointrackr.com: $([ "$code" = 0 ] && echo OK || echo FAILED)"
+            echo
+            echo "Checked at $(date -u '+%Y-%m-%d %H:%M UTC')."
+            echo
+            echo '```'
+            cat report.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Publish the date of this check (branch "status")
+        if: always()
+        env:
+          CODE: ${{ steps.verify.outputs.code }}
+        run: |
+          set -euo pipefail
+          CODE="${CODE:-2}"
+          now="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$basic"
+          auth=(-c "http.extraheader=AUTHORIZATION: basic $basic")
+          url="https://github.com/${GITHUB_REPOSITORY}.git"
+          rm -rf "$RUNNER_TEMP/status"
+          if git "${auth[@]}" ls-remote --exit-code --heads "$url" status >/dev/null 2>&1; then
+            git "${auth[@]}" clone -q --depth 1 --branch status "$url" "$RUNNER_TEMP/status"
+          else
+            git init -q -b status "$RUNNER_TEMP/status"
+            git -C "$RUNNER_TEMP/status" remote add origin "$url"
+          fi
+          cd "$RUNNER_TEMP/status"
+          if [ "$CODE" = 0 ]; then msg="$now"; color="brightgreen"; else msg="FAILED $now"; color="red"; fi
+          printf '{"schemaVersion":1,"label":"last check","message":"%s","color":"%s","cacheSeconds":1800}\n' "$msg" "$color" > last-check.json
+          cp "$GITHUB_WORKSPACE/report.txt" last-report.txt 2>/dev/null || echo "no report" > last-report.txt
+          printf '%s\n' "This branch is written by the daily-check workflow (see the README, 'Daily automatic check'). Do not edit by hand." > README.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "daily check ${now}: $([ "$CODE" = 0 ] && echo ok || echo FAILED)"
+          git "${auth[@]}" push -q origin status
+
+      - name: Failure issue (open one, never two) / close it when green again
+        if: always()
+        env:
+          CODE: ${{ steps.verify.outputs.code }}
+        run: |
+          set -euo pipefail
+          CODE="${CODE:-2}"
+          LABEL="live-check-failed"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          existing="$(gh issue list --label "$LABEL" --state open --json number --jq '.[0].number // empty')"
+          if [ "$CODE" = 0 ]; then
+            if [ -n "$existing" ]; then
+              gh issue close "$existing" --comment "Back to green: cointrackr.com matches the published release again ($run_url)."
+            fi
+            exit 0
+          fi
+          gh label create "$LABEL" --color d73a4a --description "The daily check found that cointrackr.com does not match the published release" 2>/dev/null || true
+          {
+            echo "The daily check failed on $(date -u '+%Y-%m-%d %H:%M UTC') ([run]($run_url))."
+            echo
+            if [ "$CODE" = 1 ]; then
+              echo "cointrackr.com answered, but it declares different hashes from \`SHA256SUMS\` (expected = published here, actual = reported by the site):"
+            else
+              echo "cointrackr.com could not be read at \`/api/version\` (network error, HTTP error or unexpected answer):"
+            fi
+            echo
+            echo '```'
+            cat report.txt
+            echo '```'
+            echo
+            echo "A difference is expected for a short time after a release, until the files published here are updated. If it lasts, the site does not run exactly this release. This issue is closed automatically when the check is green again."
+          } > issue-body.md
+          if [ -z "$existing" ]; then
+            gh issue create --label "$LABEL" --title "Daily check failed: cointrackr.com does not match the published release" --body-file issue-body.md
+          else
+            gh issue edit "$existing" --body-file issue-body.md
+          fi
+
+      - name: Keepalive (keeps the schedule on after 60 days without commits)
+        if: always()
+        run: |
+          gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/daily-check.yml/enable" \
+            || echo "::warning::keepalive call failed; the status-branch commit still counts as activity"
+
+      - name: Fail the run if the check failed
+        if: steps.verify.outputs.code != '0'
+        run: |
+          echo "::error::cointrackr.com does not match the published release (or could not be read). See the job summary."
+          exit 1
