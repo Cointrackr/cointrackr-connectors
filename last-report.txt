@@ -1,0 +1,23 @@
+site:    https://cointrackr.com
+commit:  a747d8417de6
+built:   2026-12-08T09:59:30Z
+OK       src/app/api/binance-connect/route.js
+OK       src/app/api/binance-disconnect/route.js
+OK       src/lib/binanceVault.js
+OK       src/lib/binanceKeyPolicy.js
+OK       src/lib/binanceCookie.js
+OK       src/lib/binanceConnectLimit.js
+OK       src/lib/binanceLegacyStorage.js
+OK       src/lib/binanceConnectClient.js
+OK       src/components/wallet/BinanceConnectModal.jsx
+OK       src/app/api/user/wallets/route.js
+OK       src/app/api/wallet/balances/route.js
+OK       src/lib/walletAddresses.js
+OK       src/lib/metamaskScan.js
+OK       src/components/wallet/WalletConnect.jsx
+OK       src/components/wallet/chains.js
+OK       src/lib/security/sameOrigin.js
+OK       src/lib/security/rateLimit.js
+OK       src/lib/security/clientIp.js
+
+All connector files match this release.
