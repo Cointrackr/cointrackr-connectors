@@ -1,0 +1,13 @@
+{
+  "commit": "70f2b8ca2c9535df37235710b1de09a2d0152c87",
+  "target": "staging",
+  "buildId": "_PiOq-xBnfSbU06a1Jvy5",
+  "builtAt": "2026-12-08T11:04:19.149Z",
+  "node": "24.22.3",
+  "nodeMajor": "24",
+  "platform": "linux",
+  "arch": "x64",
+  "buildEnvFile": "deploy/build-env/staging.env",
+  "buildEnvSha256": "b10ddb4d4a49c2f53f3912aa2f37fd7954207a5336f89d3456395c87d27e548e",
+  "run": "https://github.com/Cointrackr/cointrackr-site/actions/runs/48045751556"
+}
