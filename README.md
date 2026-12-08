@@ -99,6 +99,7 @@ Connecteurs open source et vérifiés automatiquement : chaque jour vers 06h17 U
 - `src/` : les fichiers du site, **aux mêmes chemins que dans le site**. Certains importent des modules internes du site (`@/lib/prisma`, session…) : ils sont publiés pour être lus, pas pour tourner seuls.
 - `SHA256SUMS`, `SHA256SUMS.version-endpoint` : les empreintes.
 - `scripts/verify-live.mjs` : compare un site en ligne à ces empreintes (lancé chaque jour par `daily-check.yml`).
+- [`site-package/`](site-package/) : empreinte SHA-256 et signature Sigstore du paquet du site installé (staging pour l'instant), et comment les vérifier avec cosign.
 - `test/` : `npm ci && npm test` exécute les vrais fichiers (clé en lecture seule, chiffrement, limites, aucune signature ni transaction possible, hôtes Binance autorisés).
 - `.github/workflows/` : tests, contrôle quotidien, publication signée avec attestation, OpenSSF Scorecard.
 - Quelques commentaires du code sont en persan : ils viennent du développeur d'origine et sont sans effet.
@@ -191,6 +192,7 @@ Open-source connectors, automatically verified: every day around 06:17 UTC, a [G
 - `src/`: the site's files, **at the same paths as in the site**. Some import internal site modules (`@/lib/prisma`, session…): they are published to be read, not to run on their own.
 - `SHA256SUMS`, `SHA256SUMS.version-endpoint`: the hashes.
 - `scripts/verify-live.mjs`: compares a live site with these hashes (run every day by `daily-check.yml`).
+- [`site-package/`](site-package/): SHA-256 and Sigstore signature of the installed site package (staging for now), and how to check them with cosign.
 - `test/`: `npm ci && npm test` runs the real files (read-only keys, encryption, limits, no signature or transaction possible, allowed Binance hosts).
 - `.github/workflows/`: tests, daily check, signed release with attestation, OpenSSF Scorecard.
 - Some code comments are in Persian: they come from the original developer and have no effect.
