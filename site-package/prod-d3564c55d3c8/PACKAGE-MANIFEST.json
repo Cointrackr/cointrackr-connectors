@@ -1,0 +1,13 @@
+{
+  "commit": "d3564c55d3c819c41eba5332238c520faef3dadf",
+  "target": "prod",
+  "buildId": "ovwjOStP9lhTKuMV1nTDT",
+  "builtAt": "2026-12-08T20:12:59.810Z",
+  "node": "24.22.3",
+  "nodeMajor": "24",
+  "platform": "linux",
+  "arch": "x64",
+  "buildEnvFile": "deploy/build-env/prod.env",
+  "buildEnvSha256": "5b006cc3c3047025e1678b9c508e0be03399736b9e6aeaa13bcf7ecbd0e28a8e",
+  "run": "https://github.com/Cointrackr/cointrackr-site/actions/runs/48150846819"
+}
