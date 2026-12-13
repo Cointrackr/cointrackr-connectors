@@ -155,7 +155,7 @@ export const SCAN_CHAINS = [
   },
 ];
 
-async function rpcCall(rpcUrl, method, params, timeoutMs = 12000) {
+async function rpcCallOnce(rpcUrl, method, params, timeoutMs) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -175,27 +175,43 @@ async function rpcCall(rpcUrl, method, params, timeoutMs = 12000) {
   }
 }
 
+// One retry: public RPC nodes sometimes drop a request, and a missing answer must not look like an empty balance.
+async function rpcCall(rpcUrl, method, params, timeoutMs = 8000) {
+  try {
+    return await rpcCallOnce(rpcUrl, method, params, timeoutMs);
+  } catch {
+    await new Promise((r) => setTimeout(r, 300));
+    return rpcCallOnce(rpcUrl, method, params, timeoutMs);
+  }
+}
+
+// Reads the native coin and every token of one network at the same time.
+// "failed" is true when at least one call got no answer (the rows are then incomplete).
 async function scanChain(chain, address) {
   const out = [];
-  try {
-    const nativeHex = await rpcCall(chain.rpc, "eth_getBalance", [address, "latest"]);
-    const nativeAmt = hexToUnits(nativeHex, chain.native.decimals);
-    if (nativeAmt > 1e-12) {
-      out.push({
-        chainId: chain.chainId,
-        chain: chain.name,
-        symbol: chain.native.symbol,
-        name: chain.native.name,
-        cgId: chain.native.cgId,
-        amount: nativeAmt,
-        contract: null,
-      });
-    }
-  } catch {
-    /* chain RPC failed — skip natives */
-  }
+  let failed = false;
 
-  for (const tok of chain.tokens || []) {
+  const nativeJob = (async () => {
+    try {
+      const nativeHex = await rpcCall(chain.rpc, "eth_getBalance", [address, "latest"]);
+      const nativeAmt = hexToUnits(nativeHex, chain.native.decimals);
+      if (nativeAmt > 1e-12) {
+        out.push({
+          chainId: chain.chainId,
+          chain: chain.name,
+          symbol: chain.native.symbol,
+          name: chain.native.name,
+          cgId: chain.native.cgId,
+          amount: nativeAmt,
+          contract: null,
+        });
+      }
+    } catch {
+      failed = true;
+    }
+  })();
+
+  const tokenJobs = (chain.tokens || []).map(async (tok) => {
     try {
       const hex = await rpcCall(chain.rpc, "eth_call", [
         { to: tok.address, data: balanceOfData(address) },
@@ -214,10 +230,15 @@ async function scanChain(chain, address) {
         });
       }
     } catch {
-      /* skip token */
+      failed = true;
     }
-  }
-  return out;
+  });
+
+  await Promise.all([nativeJob, ...tokenJobs]);
+  // stable order: native first, then the tokens in the order of the list
+  const order = (r) => (r.contract ? 1 + (chain.tokens || []).findIndex((t) => t.address === r.contract) : 0);
+  out.sort((x, y) => order(x) - order(y));
+  return { rows: out, failed, chainId: chain.chainId };
 }
 
 /** Aggregate holdings by cgId (sum across chains). */
@@ -254,14 +275,15 @@ export function aggregateByCgId(rows) {
 /**
  * Scrape native + known tokens across all configured chains in parallel.
  * @param {string} address wallet address
- * @returns {Promise<{ rows: object[], aggregated: object[] }>}
+ * @returns {Promise<{ rows: object[], aggregated: object[], failedChains: string[] }>}
  */
 export async function scanWalletBalances(address) {
   const addr = String(address || "").trim();
   if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) {
-    return { rows: [], aggregated: [] };
+    return { rows: [], aggregated: [], failedChains: [] };
   }
   const parts = await Promise.all(SCAN_CHAINS.map((c) => scanChain(c, addr)));
-  const rows = parts.flat();
-  return { rows, aggregated: aggregateByCgId(rows) };
+  const rows = parts.flatMap((p) => p.rows);
+  const failedChains = parts.filter((p) => p.failed).map((p) => p.chainId);
+  return { rows, aggregated: aggregateByCgId(rows), failedChains };
 }
