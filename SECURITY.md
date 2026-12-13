@@ -4,7 +4,7 @@
 
 - Binance: read the permissions of a key (`GET /sapi/v1/account/apiRestrictions`, deny by default), then read spot balances (`GET /api/v3/account`) of a key that passed the check.
 - Binance demo (Spot Testnet): read the balances of a demo key on the demo host, only when the real host does not know the key.
-- EVM wallets: read a public address (`eth_getBalance`, ERC-20 `balanceOf`) on public RPC endpoints, and save that public address on the account.
+- EVM wallets: read the native balance and USDT/USDC balances (`eth_getBalance`, ERC-20/BEP-20 `balanceOf`) of a public address on Ethereum, BNB Smart Chain, Polygon, Arbitrum One, Optimism and Base, using public RPC endpoints, and save that public address on the account.
 - MetaMask connection: request account access, revoke permissions, switch or add a network. Nothing else.
 
 ## What this code cannot do
