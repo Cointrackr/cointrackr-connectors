@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic";
 import { useSession } from "next-auth/react";
 import { useI18n } from "@/i18n";
-import { addChainParams, chainMeta, CHAINS } from "@/components/wallet/chains";
+import { addChainParams, chainMeta, CHAINS, fmtNative, getEthereum, nativeFromRows, normalizeChainId, switchChain } from "@/components/wallet/chains";
 
 // The modal UI is only downloaded the first time it is opened. The MetaMask connection logic
 // (account sync, localStorage flags, events) stays here and still runs at page load.
@@ -63,6 +63,9 @@ export default function WalletConnect({
   const [address, setAddress] = useState("");
   const [chainId, setChainId] = useState("");
   const [balance, setBalance] = useState("0");
+  // true when "balance" was read from the wallet on the current network (otherwise the scan value is shown)
+  const [balanceDirect, setBalanceDirect] = useState(false);
+  const chainRef = useRef("");
   const [tokenRows, setTokenRows] = useState([]);
   const [scanning, setScanning] = useState(false);
 
@@ -72,7 +75,7 @@ export default function WalletConnect({
   );
   const explorerUrl = useMemo(() => (address ? `${explorer}/address/${address}` : explorer), [explorer, address]);
 
-  useEffect(() => { setInstalled(typeof window !== "undefined" && !!window.ethereum); }, []);
+  useEffect(() => { setInstalled(!!getEthereum()); }, []);
 
   useEffect(() => {
     if (isControlled) return;
@@ -90,51 +93,162 @@ export default function WalletConnect({
 
   // Only the latest scan may update the screen (a slow answer for a previous account must not win).
   const scanGen = useRef(0);
-  const scrapeTokens = useCallback(async (addr) => {
-    const gen = ++scanGen.current;
+  const inflightRef = useRef({ key: "", fresh: false, p: null });
+  const lastOkRef = useRef({ key: "", t: 0 });
+  const retryRef = useRef({ timer: null, n: 0 });
+  const [scanError, setScanError] = useState(false);
+
+  const MM_RESCAN_MS = 120_000;
+  const MM_RETRY_MAX = 3;
+
+  // This component is the ONLY place that reads the wallet. The result is stored in localStorage and
+  // announced with "metamask:refresh-balances" / "metamask:assets-updated": the dashboard reuses it and
+  // never makes a second scan. If the server refuses or fails (429, 401, 5xx, network), the last good
+  // numbers stay on screen and in storage; nothing is replaced by an empty or partial result.
+  // opts.fresh: skip the server's 60 s cache (used right after a network switch).
+  const scrapeTokens = useCallback((addr, opts = {}) => {
+    const fresh = !!opts.fresh;
     if (!addr) {
+      scanGen.current += 1;
+      clearTimeout(retryRef.current.timer);
       setTokenRows([]);
-      return;
+      setScanning(false);
+      setScanError(false);
+      return Promise.resolve();
     }
+    const key = addr.toLowerCase();
+    // The same address is already being read (and at least as fresh as asked): join that read.
+    const cur = inflightRef.current;
+    if (cur.p && cur.key === key && (cur.fresh || !fresh)) return cur.p;
+    // (A second "fresh" request a moment after a finished one is answered by the server from its cache,
+    // without being counted: "fresh" is ignored by the server for 3 s after a scan of the same address.)
+
+    clearTimeout(retryRef.current.timer);
+    if (!opts.retry) retryRef.current.n = 0;
+    const gen = ++scanGen.current;
     setScanning(true);
-    try {
-      const res = await fetch(`/api/wallet/balances?address=${encodeURIComponent(addr)}`, {
-        cache: "no-store",
-      });
-      if (!res.ok) throw new Error("scan failed");
-      const data = await res.json();
-      if (gen !== scanGen.current) return;
-      const rows = Array.isArray(data?.rows) ? data.rows : [];
-      setTokenRows(rows);
+
+    const p = (async () => {
       try {
-        if (Array.isArray(data?.aggregated)) {
-          localStorage.setItem(
-            "metamask.assets",
-            JSON.stringify(
-              data.aggregated.map((a) => ({
-                asset: a.symbol,
-                symbol: a.symbol,
-                name: a.name || a.symbol,
-                cgId: a.cgId,
-                total: a.amount,
-                holdings: a.amount,
-              }))
-            )
-          );
-          localStorage.setItem("metamask.assetsByChain", JSON.stringify(rows));
-          window.dispatchEvent(new Event("metamask:assets-updated"));
-          window.dispatchEvent(new Event("metamask:refresh-balances"));
+        const res = await fetch(
+          `/api/wallet/balances?address=${encodeURIComponent(addr)}${fresh ? "&fresh=1" : ""}`,
+          {
+            cache: "no-store",
+            // a read that hangs must not block the next ones
+            ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+              ? { signal: AbortSignal.timeout(30_000) }
+              : {}),
+          }
+        );
+        if (!res.ok) {
+          const err = new Error("scan failed");
+          err.status = res.status;
+          err.retryAfter = Number(res.headers.get("Retry-After")) || 0;
+          throw err;
         }
-      } catch {}
-    } catch {
-      if (gen === scanGen.current) setTokenRows([]);
-    } finally {
-      if (gen === scanGen.current) setScanning(false);
-    }
+        const data = await res.json();
+        if (gen !== scanGen.current) return;
+        const rows = Array.isArray(data?.rows) ? data.rows : [];
+        // A network that did not answer: keep the previous complete read of this address, try again soon.
+        if (data?.partial && lastOkRef.current.key === key) {
+          const err = new Error("partial scan");
+          err.status = 206;
+          throw err;
+        }
+        setTokenRows(rows);
+        setScanError(false);
+        lastOkRef.current = { key, t: Date.now() };
+        retryRef.current.n = 0;
+        try {
+          if (Array.isArray(data?.aggregated)) {
+            localStorage.setItem(
+              "metamask.assets",
+              JSON.stringify(
+                data.aggregated.map((a) => ({
+                  asset: a.symbol,
+                  symbol: a.symbol,
+                  name: a.name || a.symbol,
+                  cgId: a.cgId,
+                  total: a.amount,
+                  holdings: a.amount,
+                }))
+              )
+            );
+            localStorage.setItem("metamask.assetsByChain", JSON.stringify(rows));
+            window.dispatchEvent(new Event("metamask:assets-updated"));
+            window.dispatchEvent(new Event("metamask:refresh-balances"));
+          }
+        } catch {}
+        if (data?.partial) scheduleRetry(addr, 0);
+      } catch (err) {
+        if (gen !== scanGen.current) return;
+        setScanError(true);
+        // Rows on screen belong to another address: do not keep them.
+        if (lastOkRef.current.key !== key) setTokenRows([]);
+        const status = err?.status || 0;
+        try {
+          window.dispatchEvent(new CustomEvent("metamask:scan-failed", { detail: { status, network: !status } }));
+        } catch {}
+        if (status !== 401) scheduleRetry(addr, err?.retryAfter || 0);
+      } finally {
+        if (gen === scanGen.current) setScanning(false);
+        if (inflightRef.current.p === p) inflightRef.current = { key: "", fresh: false, p: null };
+      }
+    })();
+    inflightRef.current = { key, fresh, p };
+    return p;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Try again a few times after a failed read (2nd, 3rd, 4th attempt), waiting what the server asked.
+  function scheduleRetry(addr, retryAfterSec) {
+    const r = retryRef.current;
+    if (r.n >= MM_RETRY_MAX) return;
+    r.n += 1;
+    const wait = Math.min(60_000, Math.max(retryAfterSec * 1000, 4000 * r.n));
+    clearTimeout(r.timer);
+    r.timer = setTimeout(() => {
+      if (sameAddr(addressRef.current, addr)) scrapeTokens(addr, { retry: true });
+    }, wait);
+  }
+
+  useEffect(() => () => clearTimeout(retryRef.current.timer), []);
+
+  // Live refresh while the page is open: every 2 minutes, and when the tab comes back to the front.
   useEffect(() => {
-    const ethereum = typeof window !== "undefined" ? window.ethereum : null;
+    if (!address) return;
+    const tick = () => {
+      if (document.visibilityState === "visible") scrapeTokens(addressRef.current);
+    };
+    const iv = setInterval(tick, MM_RESCAN_MS);
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastOkRef.current.t > 30_000) {
+        scrapeTokens(addressRef.current);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [address, scrapeTokens]);
+
+  // The wallet is now on network "cid" (event from the extension, Switch button, or the safety poll):
+  // show it, and read everything again right away (fresh, no click needed).
+  const applyChain = useCallback((cid, opts = {}) => {
+    const id = normalizeChainId(cid);
+    if (id) {
+      chainRef.current = id;
+      setChainId(id);
+    }
+    const a = addressRef.current;
+    let forced = false;
+    try { forced = localStorage.getItem("metamask.forceDisconnected") === "true"; } catch {}
+    if (a && !forced) scrapeTokens(a, { fresh: true });
+  }, [scrapeTokens]);
+
+  useEffect(() => {
+    const ethereum = getEthereum();
     if (!ethereum) return;
 
     (async () => {
@@ -153,13 +267,26 @@ export default function WalletConnect({
           } catch {}
           scrapeTokens(accs[0]);
         }
-        if (cid) setChainId(cid);
+        if (cid) {
+          const id = normalizeChainId(cid);
+          chainRef.current = id;
+          setChainId(id);
+        }
       } catch {}
     })();
 
     const onAccounts = (accs) => {
       const a = accs?.[0] || "";
       extAddressRef.current = a;
+      // Another account: the numbers of the previous one must not stay on screen while the new one is read.
+      if (addressRef.current && a && !sameAddr(addressRef.current, a)) {
+        try {
+          localStorage.removeItem("metamask.assets");
+          localStorage.removeItem("metamask.assetsByChain");
+          window.dispatchEvent(new Event("metamask:refresh-balances"));
+        } catch {}
+        setTokenRows([]);
+      }
       setAddress(a);
       try {
         if (a && localStorage.getItem("metamask.forceDisconnected") !== "true") {
@@ -170,13 +297,16 @@ export default function WalletConnect({
           localStorage.removeItem("metamask.connected");
           localStorage.removeItem("metamask.assets");
           localStorage.removeItem("metamask.assetsByChain");
+          scanGen.current += 1;
+          setScanning(false);
           setTokenRows([]);
           window.dispatchEvent(new Event("metamask:disconnected"));
         }
         window.dispatchEvent(new Event("storage"));
       } catch {}
     };
-    const onChain = (cid) => setChainId(cid);
+    // Network changed in the MetaMask extension: read everything again right away (no click needed).
+    const onChain = (cid) => applyChain(cid);
 
     ethereum.on?.("accountsChanged", onAccounts);
     ethereum.on?.("chainChanged", onChain);
@@ -184,11 +314,32 @@ export default function WalletConnect({
       ethereum.removeListener?.("accountsChanged", onAccounts);
       ethereum.removeListener?.("chainChanged", onChain);
     };
-  }, [scrapeTokens]);
+  }, [scrapeTokens, applyChain]);
+
+  // Safety net: if a "chainChanged" event is ever missed, the wallet's real network is read every 2 s
+  // (a local call to the extension, no server) and the screen follows it.
+  useEffect(() => {
+    if (!address) return;
+    const ethereum = getEthereum();
+    if (!ethereum) return;
+    let stopped = false;
+    const iv = setInterval(async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const cid = normalizeChainId(await ethereum.request({ method: "eth_chainId" }));
+        if (!stopped && cid && cid !== chainRef.current) applyChain(cid);
+      } catch {}
+    }, 2000);
+    return () => { stopped = true; clearInterval(iv); };
+  }, [address, applyChain]);
 
   /* ---- address saved on the CoinTrackr account (public address only, no signature) ---- */
   const clearLocalWallet = useCallback(() => {
+    scanGen.current += 1;
+    clearTimeout(retryRef.current.timer);
+    setScanning(false);
     setAddress("");
+    chainRef.current = "";
     setChainId("");
     setBalance("0");
     setTokenRows([]);
@@ -272,19 +423,35 @@ export default function WalletConnect({
     return () => { cancelled = true; };
   }, [authStatus, scrapeTokens, clearLocalWallet]);
 
+  // Balance of the current network: read from the wallet itself (eth_getBalance); if that fails,
+  // the value of the last scan for this network is shown instead.
+  const balGen = useRef(0);
   const refreshBalance = useCallback(async () => {
-    const ethereum = typeof window !== "undefined" ? window.ethereum : null;
-    if (!ethereum || !address) { setBalance("0"); return; }
+    const gen = ++balGen.current;
+    const ethereum = getEthereum();
+    if (!ethereum || !address) { setBalance("0"); setBalanceDirect(false); return; }
     try {
       const bal = await ethereum.request({ method: "eth_getBalance", params: [address, "latest"] });
+      if (gen !== balGen.current) return;
       setBalance(hexToEth(bal));
-    } catch { setBalance("0"); }
+      setBalanceDirect(true);
+    } catch {
+      if (gen === balGen.current) setBalanceDirect(false);
+    }
   }, [address]);
 
-  useEffect(() => { refreshBalance(); }, [refreshBalance, chainId, address]);
+  useEffect(() => {
+    setBalanceDirect(false);
+    refreshBalance();
+  }, [refreshBalance, chainId, address]);
+  const balanceShown = useMemo(() => {
+    if (balanceDirect) return balance;
+    const fromScan = nativeFromRows(tokenRows, chainId);
+    return fromScan == null ? "0" : fmtNative(fromScan);
+  }, [balanceDirect, balance, tokenRows, chainId]);
 
   const connect = useCallback(async () => {
-    const ethereum = typeof window !== "undefined" ? window.ethereum : null;
+    const ethereum = getEthereum();
     if (!ethereum) { setOpen(true); return; }
     try {
       const accs = await ethereum.request({ method: "eth_requestAccounts" });
@@ -297,7 +464,8 @@ export default function WalletConnect({
           window.dispatchEvent(new Event("storage"));
           window.dispatchEvent(new Event("metamask:connected"));
         } catch {}
-        const cid = await ethereum.request({ method: "eth_chainId" });
+        const cid = normalizeChainId(await ethereum.request({ method: "eth_chainId" }));
+        chainRef.current = cid;
         setChainId(cid);
         // Start multi-chain scrape, then close modal so user isn't stuck
         scrapeTokens(accs[0]);
@@ -317,9 +485,13 @@ export default function WalletConnect({
     }
     savedRef.current = "";
     extAddressRef.current = "";
+    scanGen.current += 1;
+    clearTimeout(retryRef.current.timer);
+    setScanning(false);
     setAccountAddressFlag("");
     setOpen(false);
     setAddress("");
+    chainRef.current = "";
     setChainId("");
     setBalance("0");
     setTokenRows([]);
@@ -333,7 +505,7 @@ export default function WalletConnect({
       window.dispatchEvent(new CustomEvent("metamask:set-connected", { detail: { connected: false } }));
     } catch {}
     try {
-      const ethereum = typeof window !== "undefined" ? window.ethereum : null;
+      const ethereum = getEthereum();
       ethereum?.request?.({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] }).catch(() => {});
     } catch {}
   }, [setOpen, authStatus]);
@@ -351,22 +523,22 @@ export default function WalletConnect({
   const addressShort = useMemo(() => short(address), [address]);
 
   const [targetChain, setTargetChain] = useState("0x1");
+  // "", "switching", "waiting" (MetaMask asks for a click), "rejected", "pending", "failed"
+  const [switchState, setSwitchState] = useState("");
   const switchOrAdd = useCallback(async () => {
-    const ethereum = typeof window !== "undefined" ? window.ethereum : null;
+    const ethereum = getEthereum();
     const conf = CHAINS[targetChain];
-    if (!ethereum || !conf) return;
-    try {
-      await ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: conf.chainId }] });
-      setChainId(conf.chainId);
-    } catch (err) {
-      if (err && (err.code === 4902 || err?.message?.includes("Unrecognized chain ID"))) {
-        try {
-          await ethereum.request({ method: "wallet_addEthereumChain", params: [addChainParams(conf)] });
-          setChainId(conf.chainId);
-        } catch {}
-      }
-    }
-  }, [targetChain]);
+    if (!ethereum || !conf) { setSwitchState("failed"); return; }
+    setSwitchState("switching");
+    // MetaMask may be waiting for a click in its own window: tell the user after a few seconds.
+    const waitTimer = setTimeout(() => setSwitchState((st) => (st === "switching" ? "waiting" : st)), 4000);
+    const res = await switchChain(ethereum, conf, addChainParams(conf));
+    clearTimeout(waitTimer);
+    // The wallet's real network wins, whatever the request said.
+    applyChain(res.chainId || (res.ok ? conf.chainId : chainRef.current));
+    refreshBalance();
+    setSwitchState(res.error || "");
+  }, [targetChain, applyChain, refreshBalance]);
 
   const TriggerButton = (
     <button
@@ -405,13 +577,15 @@ export default function WalletConnect({
         address={address}
         chainName={chainName}
         nativeSymbol={nativeSymbol}
-        balanceNative={balance}
+        balanceNative={balanceShown}
+        switchState={switchState}
         tokenRows={tokenRows}
         scanning={scanning}
+        scanError={scanError}
         onConnect={connect}
         onDisconnect={disconnect}
         onCopy={copy}
-        onRefresh={() => address && scrapeTokens(address)}
+        onRefresh={() => address && scrapeTokens(address, { fresh: true })}
         explorerUrl={explorerUrl}
         explorerLabel={explorerLabel}
         targetChain={targetChain}

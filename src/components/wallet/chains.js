@@ -40,3 +40,74 @@ export function fmtAmt(n) {
   if (x >= 1) return x.toLocaleString(undefined, { maximumFractionDigits: 4 });
   return x.toLocaleString(undefined, { maximumFractionDigits: 6 });
 }
+
+/* ---------------- network switch helpers (pure, tested with a fake provider) ---------------- */
+
+// "0x1", "0X1", 1, "1" -> "0x1". Anything unusable -> "".
+export function normalizeChainId(cid) {
+  if (typeof cid === "number" && Number.isFinite(cid)) return "0x" + cid.toString(16);
+  const s = String(cid ?? "").trim().toLowerCase();
+  if (/^0x[0-9a-f]+$/.test(s)) return "0x" + s.slice(2).replace(/^0+(?=.)/, "");
+  if (/^[0-9]+$/.test(s)) return "0x" + Number(s).toString(16);
+  return "";
+}
+
+// The MetaMask provider, also when other wallet extensions share window.ethereum (providers list).
+export function getEthereum() {
+  if (typeof window === "undefined") return null;
+  const w = window.ethereum;
+  if (!w) return null;
+  if (Array.isArray(w.providers)) {
+    const mm = w.providers.find((p) => p && p.isMetaMask && !p.isBraveWallet);
+    if (mm) return mm;
+  }
+  return w;
+}
+
+// Native coin amount of the scan for one network (null when the scan has no such row).
+export function nativeFromRows(rows, chainId) {
+  const id = normalizeChainId(chainId);
+  if (!id || !Array.isArray(rows)) return null;
+  const row = rows.find((r) => normalizeChainId(r?.chainId) === id && !r?.contract);
+  return row ? Number(row.amount) || 0 : null;
+}
+
+export function fmtNative(n) {
+  const x = Number(n);
+  if (!Number.isFinite(x) || x <= 0) return "0";
+  return x.toFixed(6).replace(/\.?0+$/, "") || "0";
+}
+
+// Switch the wallet to conf.chainId (adding the network first when MetaMask does not know it).
+// The truth is read back from the provider (eth_chainId), never assumed from the request.
+// -> { ok, chainId, error }  error: "" | "rejected" | "pending" | "failed"
+export async function switchChain(ethereum, conf, addParams) {
+  const target = normalizeChainId(conf?.chainId);
+  const classify = (err) => {
+    const code = err?.code ?? err?.data?.originalError?.code;
+    if (code === 4001 || /user rejected|user denied|rejected the request/i.test(String(err?.message || ""))) return "rejected";
+    if (code === -32002 || /already pending|already processing/i.test(String(err?.message || ""))) return "pending";
+    return "failed";
+  };
+  let error = "";
+  try {
+    await ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: conf.chainId }] });
+  } catch (err) {
+    const code = err?.code ?? err?.data?.originalError?.code;
+    if (code === 4902 || /unrecognized chain/i.test(String(err?.message || ""))) {
+      try {
+        await ethereum.request({ method: "wallet_addEthereumChain", params: [addParams] });
+      } catch (err2) {
+        error = classify(err2);
+      }
+    } else {
+      error = classify(err);
+    }
+  }
+  let current = "";
+  try {
+    current = normalizeChainId(await ethereum.request({ method: "eth_chainId" }));
+  } catch {}
+  if (!error && current && current !== target) error = "failed";
+  return { ok: !error && (!current || current === target), chainId: current || "", error };
+}
