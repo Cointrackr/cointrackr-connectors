@@ -15,6 +15,6 @@
   },
   "devDependencies": {
     "crypto-js": "^4.2.0",
-    "ethers": "^6.16.0"
+    "ethers": "^6.18.0"
   }
 }
